@@ -63,10 +63,13 @@
 </main>
 
 <script type="module">
-  import { Client } from 'https://esm.sh/@modelcontextprotocol/sdk/client/index.js';
-  import { StreamableHTTPClientTransport } from 'https://esm.sh/@modelcontextprotocol/sdk/client/streamableHttp.js';
+  import { Client } from 'https://cdn.jsdelivr.net/npm/@modelcontextprotocol/sdk@1.0.1/dist/client/index.js';
+  import { StreamableHTTPClientTransport } from 'https://cdn.jsdelivr.net/npm/@modelcontextprotocol/sdk@1.0.1/dist/client/streamableHttp.js';
 
-  const MCP_URL = 'https://weather.chukai.io/mcp';
+  // ИСПОЛЬЗУЕМ CORS-ПРОКСИ, чтобы браузер пропустил запрос
+  const ORIGINAL_MCP_URL = 'https://weather.chukai.io/mcp';
+  const PROXY_URL = 'https://corsproxy.io/?url=' + encodeURIComponent(ORIGINAL_MCP_URL);
+  
   const chatEl = document.getElementById('chat');
   const inputEl = document.getElementById('user-input');
   const sendBtn = document.getElementById('send-btn');
@@ -109,9 +112,12 @@
 
   async function connect() {
     try {
-      const transport = new StreamableHTTPClientTransport(new URL(MCP_URL));
+      const transport = new StreamableHTTPClientTransport(new URL(PROXY_URL));
       client = new Client({ name: 'weather-lite-agent', version: '1.0.0' });
-      await client.connect(transport);
+      
+      const connectPromise = client.connect(transport);
+      const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 15000));
+      await Promise.race([connectPromise, timeoutPromise]);
       
       setStatus('on', 'Подключено к MCP-серверу');
       inputEl.disabled = false;
@@ -120,7 +126,7 @@
     } catch (err) {
       console.error('MCP connection error:', err);
       setStatus('err', 'Ошибка подключения к MCP');
-      addMsg('system', 'Не удалось подключиться к серверу погоды. Проверьте интернет и обновите страницу.');
+      addMsg('system', 'Сервер погоды недоступен (ошибка соединения или таймаут).');
     }
   }
 
