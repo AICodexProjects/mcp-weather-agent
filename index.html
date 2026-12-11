@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Погодный MCP-Агент (ДЗ Lite)</title>
+<style>
+  :root { --bg:#f5f5f7; --card:#fff; --ink:#1d1d1f; --muted:#6e6e73; --accent:#0a8a7c; --accent-soft:#e1f3ef; --blue:#0071e3; --line:#e5e5ea; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+  .card { background: var(--card); border-radius: 20px; box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 12px 30px rgba(0,0,0,.06); padding: 20px; margin-bottom: 16px; }
+  #chat { display: flex; flex-direction: column; gap: 14px; min-height: 280px; max-height: 50vh; overflow: auto; padding-right: 4px; }
+  .msg { display: flex; flex-direction: column; gap: 5px; max-width: 85%; }
+  .msg .who { font-size: 12px; font-weight: 650; color: var(--muted); padding: 0 12px; }
+  .msg .bub { padding: 12px 16px; border-radius: 18px; line-height: 1.45; font-size: 15px; background: var(--bg); white-space: pre-wrap; }
+  .msg.me { align-self: flex-end; align-items: flex-end; }
+  .msg.me .bub { background: var(--blue); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.agent .bub { background: var(--accent-soft); color: #064e46; border-bottom-left-radius: 4px; }
+  .msg.system { align-self: center; max-width: 100%; align-items: center; }
+  .msg.system .bub { background: #fff3d6; color: #6b4a00; font-size: 13px; padding: 8px 14px; border-radius: 999px; }
+  .input-row { display: flex; gap: 10px; margin-top: 16px; }
+  .input-row input { flex: 1; padding: 12px 16px; border-radius: 999px; border: 1px solid var(--line); font: inherit; outline: none; }
+  .input-row input:focus { border-color: var(--blue); }
+  button { border: 0; border-radius: 999px; padding: 12px 18px; font: inherit; font-weight: 650; cursor: pointer; background: var(--ink); color: #fff; transition: 0.2s opacity; }
+  button:hover { opacity: 0.88; }
+  button:disabled { opacity: 0.35; cursor: not-allowed; }
+  .log-box { margin-top: 20px; }
+  .log-box h2 { font-size: 16px; margin: 0 0 10px; }
+  #mcp-log { background: #1d1d1f; color: #e8e8ed; border-radius: 14px; padding: 14px 16px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.6; max-height: 240px; overflow: auto; white-space: pre-wrap; }
+  .log-item { margin-bottom: 8px; }
+  .log-tool { color: #6bd5c6; font-weight: 600; }
+  .log-param { color: #ffd08a; }
+  .log-err { color: #ff6b6b; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #b9b9bf; margin-right: 6px; vertical-align: middle; }
+  .status-dot.on { background: var(--accent); }
+  .status-dot.err { background: #d70015; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Погодный MCP-Агент</h1>
+  <div class="sub">ДЗ Lite · Удалённый сервер: <code>weather.chukai.io/mcp</code></div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <span id="conn-status" style="font-size:14px; color:var(--muted);"><span class="status-dot"></span>Подключение...</span>
+      <button id="reset-btn" style="padding:8px 14px; font-size:13px; background:transparent; color:var(--muted); border:1px solid var(--line);">Сбросить</button>
+    </div>
+    <div id="chat"></div>
+    <div class="input-row">
+      <input type="text" id="user-input" placeholder="Например: Какая сейчас погода в Екатеринбурге?" disabled>
+      <button id="send-btn" disabled>Отправить</button>
+    </div>
+  </div>
+
+  <div class="card log-box">
+    <h2>🛠️ Вызовы MCP-инструментов (лог)</h2>
+    <div id="mcp-log">Ожидание подключения...</div>
+  </div>
+</main>
+
+<script type="module">
+  import { Client } from 'https://esm.sh/@modelcontextprotocol/sdk/client/index.js';
+  import { StreamableHTTPClientTransport } from 'https://esm.sh/@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+  const MCP_URL = 'https://weather.chukai.io/mcp';
+  const chatEl = document.getElementById('chat');
+  const inputEl = document.getElementById('user-input');
+  const sendBtn = document.getElementById('send-btn');
+  const logEl = document.getElementById('mcp-log');
+  const statusEl = document.getElementById('conn-status');
+
+  let client = null;
+  let isProcessing = false;
+  let lastCity = null;
+
+  function addMsg(role, text) {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg ' + role;
+    const who = document.createElement('div');
+    who.className = 'who';
+    who.textContent = role === 'me' ? 'Вы' : role === 'agent' ? 'Агент' : 'Система';
+    const bub = document.createElement('div');
+    bub.className = 'bub';
+    bub.textContent = text;
+    wrap.append(who, bub);
+    chatEl.append(wrap);
+    chatEl.scrollTop = chatEl.scrollHeight;
+    return bub;
+  }
+
+  function logMcp(toolName, params, result, isError = false) {
+    if (logEl.textContent === 'Ожидание подключения...') logEl.textContent = '';
+    const div = document.createElement('div');
+    div.className = 'log-item';
+    const paramsStr = JSON.stringify(params);
+    const resultStr = typeof result === 'string' ? result : JSON.stringify(result).slice(0, 150) + '...';
+    div.innerHTML = `<span class="log-tool">${toolName}</span> <span class="log-param">(${paramsStr})</span><br>→ <span class="${isError ? 'log-err' : ''}">${isError ? 'ОШИБКА: ' + resultStr : resultStr}</span>`;
+    logEl.append(div);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function setStatus(state, text) {
+    statusEl.innerHTML = `<span class="status-dot ${state}"></span>${text}`;
+  }
+
+  async function connect() {
+    try {
+      const transport = new StreamableHTTPClientTransport(new URL(MCP_URL));
+      client = new Client({ name: 'weather-lite-agent', version: '1.0.0' });
+      await client.connect(transport);
+      
+      setStatus('on', 'Подключено к MCP-серверу');
+      inputEl.disabled = false;
+      sendBtn.disabled = false;
+      addMsg('system', 'Агент подключен к серверу погоды. Спросите о погоде в любом городе.');
+    } catch (err) {
+      console.error('MCP connection error:', err);
+      setStatus('err', 'Ошибка подключения к MCP');
+      addMsg('system', 'Не удалось подключиться к серверу погоды. Проверьте интернет и обновите страницу.');
+    }
+  }
+
+  function extractCity(text) {
+    const match = text.match(/(?:в|во|для)\s+([А-Яа-яЁёA-Za-z\-]+)/i);
+    if (match) {
+      let city = match[1].trim();
+      city = city.replace(/(е|и|у|ю|а|я|ой|ей|ом|ем|ах|ях)$/i, '');
+      return city;
+    }
+    if (lastCity && !text.includes('город')) return lastCity;
+    return null;
+  }
+
+  async function handleQuery(text) {
+    if (isProcessing) return;
+    isProcessing = true;
+    inputEl.disabled = true;
+    sendBtn.disabled = true;
+    addMsg('me', text);
+
+    try {
+      const city = extractCity(text);
+      if (!city) {
+        addMsg('agent', 'Не понял, для какого города нужна погода. Уточните, пожалуйста (например: «Погода в Москве»).');
+        return;
+      }
+      lastCity = city;
+
+      addMsg('system', `Агент вызвал инструмент geocode_location для «${city}»...`);
+      const geoResult = await client.callTool({ name: 'geocode_location', arguments: { location_name: city } });
+      
+      if (geoResult.isError) {
+        logMcp('geocode_location', { location_name: city }, geoResult.content, true);
+        addMsg('agent', `Не удалось найти город «${city}». Попробуйте назвать его иначе.`);
+        return;
+      }
+      logMcp('geocode_location', { location_name: city }, geoResult.content);
+      
+      const geoData = JSON.parse(geoResult.content[0].text);
+      const lat = geoData.latitude;
+      const lon = geoData.longitude;
+
+      if (lat === undefined || lon === undefined) {
+        addMsg('agent', `Не удалось определить координаты для «${city}».`);
+        return;
+      }
+
+      addMsg('system', `Агент вызвал инструмент get_weather_forecast для координат (${lat}, ${lon})...`);
+      const weatherResult = await client.callTool({
+        name: 'get_weather_forecast',
+        arguments: { latitude: lat, longitude: lon, current_weather: true }
+      });
+
+      if (weatherResult.isError) {
+        logMcp('get_weather_forecast', { lat, lon }, weatherResult.content, true);
+        addMsg('agent', 'Не удалось получить данные о погоде с сервера. Попробуйте позже.');
+        return;
+      }
+      logMcp('get_weather_forecast', { lat, lon }, weatherResult.content);
+
+      const weatherData = JSON.parse(weatherResult.content[0].text);
+      const current = weatherData.current_weather || weatherData.current;
+      if (!current) {
+        addMsg('agent', 'Сервер не вернул текущую погоду. Попробуйте другой запрос.');
+        return;
+      }
+
+      const temp = current.temperature_2m ?? current.temperature;
+      const wind = current.wind_speed_10m ?? current.wind_speed;
+      const code = current.weather_code;
+      
+      const desc = code === 0 ? 'ясно' : code < 4 ? 'малооблачно' : code < 50 ? 'облачно' : code < 60 ? 'дождь' : code < 80 ? 'ливень' : 'снег';
+
+      addMsg('agent', `Сейчас в ${city} ${temp} °C, ${desc}, ветер ${wind} м/с.`);
+
+    } catch (err) {
+      console.error('Query error:', err);
+      addMsg('agent', 'Произошла ошибка при обработке запроса. Проверьте соединение и попробуйте снова.');
+    } finally {
+      isProcessing = false;
+      inputEl.disabled = false;
+      sendBtn.disabled = false;
+      inputEl.focus();
+    }
+  }
+
+  sendBtn.onclick = () => {
+    const text = inputEl.value.trim();
+    if (text) { inputEl.value = ''; handleQuery(text); }
+  };
+  inputEl.onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); sendBtn.click(); }
+  };
+
+  document.getElementById('reset-btn').onclick = () => {
+    chatEl.innerHTML = '';
+    logEl.textContent = 'Ожидание подключения...';
+    lastCity = null;
+    addMsg('system', 'История очищена.');
+  };
+
+  connect();
+</script>
+</body>
+</html>
